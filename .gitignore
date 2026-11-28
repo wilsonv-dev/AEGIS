@@ -1,0 +1,32 @@
+# Claude Code
+.claude/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Node / Vite
+node_modules/
+dist/
+*.local
+.vite/
+
+# Entorno y secretos
+.env
+.env.*
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editores y sistema operativo
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

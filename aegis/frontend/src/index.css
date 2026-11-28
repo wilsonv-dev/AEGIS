@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-[#0b0f14] text-slate-100 antialiased; }
+
+@keyframes entrar {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+.entrar { animation: entrar .28s ease-out both; }
+
+@keyframes punto {
+  0%, 80%, 100% { opacity: .25; }
+  40% { opacity: 1; }
+}
+.punto { animation: punto 1.2s infinite; }
