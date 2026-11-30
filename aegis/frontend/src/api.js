@@ -8,8 +8,3 @@ export async function evaluar(respuestas) {
   return r.json()
 }
 
-export async function obtenerReglas() {
-  const r = await fetch('/api/reglas')
-  if (!r.ok) throw new Error(`Error del servidor (${r.status})`)
-  return (await r.json()).reglas
-}

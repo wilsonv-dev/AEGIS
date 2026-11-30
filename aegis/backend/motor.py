@@ -82,7 +82,7 @@ def evaluar(respuestas: dict[str, str]) -> dict:
         recomendacion = janus.query_once("recomendacion(R, T)", {"R": riesgo})["T"]
 
         senales = []
-        for s in janus.query_once("senales_activas(L)")["L"]:
+        for s in janus.query_once("señales_activas(L)")["L"]:
             senales.append(
                 {
                     "id": s,
@@ -115,7 +115,7 @@ def reglas() -> str:
     with _lock:
         res = janus.query_once(
             "with_output_to(string(Txt),"
-            " forall(member(_PI, [senal/1, riesgo/1, debe_llamar_123/0,"
+            " forall(member(_PI, [señal/1, riesgo/1, debe_llamar_123/0,"
             " detener_cuestionario/0, explicar/2]), listing(_PI)))"
         )
     return res["Txt"]

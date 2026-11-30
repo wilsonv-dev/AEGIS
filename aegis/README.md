@@ -76,7 +76,7 @@ Cada `Id` debe existir como `pregunta/2` y cada valor debe ser `si`, `no` o
 
 ### `GET /api/reglas`
 
-Devuelve el texto (`listing`) de `senal/1`, `riesgo/1`, `debe_llamar_123/0`,
+Devuelve el texto (`listing`) de `señal/1`, `riesgo/1`, `debe_llamar_123/0`,
 `detener_cuestionario/0` y `explicar/2`.
 
 ## Notas
@@ -87,3 +87,14 @@ Devuelve el texto (`listing`) de `senal/1`, `riesgo/1`, `debe_llamar_123/0`,
 - Prueba 6 ("todas las respuestas en no"): recorre el flujo real respondiendo
   "no" a todo, salvo `responde`, que es de polaridad inversa ("no" = la persona
   está inconsciente, lo que Prolog clasifica como riesgo alto). Ahí se responde "si".
+
+## Interfaz
+
+- Intro de bienvenida con tres diapositivas (se puede saltar; se recuerda en
+  `localStorage` y se vuelve a ver con el botón "Ver intro" del encabezado).
+- Avatar original en SVG con estados: reposo, pensando, hablando y alerta; su
+  color sigue el riesgo que devuelve Prolog.
+- Animaciones con `framer-motion` e íconos de `lucide-react`. Si el sistema tiene
+  activado "reducir movimiento" (`prefers-reduced-motion`), se desactivan.
+- Las claves del JSON van sin tilde (`senales`, `porque`); todo el texto visible
+  está en español con tildes y ñ.

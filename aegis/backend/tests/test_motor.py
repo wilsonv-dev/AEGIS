@@ -92,5 +92,11 @@ def test_reglas():
     r = client.get("/api/reglas")
     assert r.status_code == 200
     txt = r.json()["reglas"]
-    for nombre in ("senal(", "riesgo(", "debe_llamar_123", "detener_cuestionario", "explicar("):
+    for nombre in ("señal(", "riesgo(", "debe_llamar_123", "detener_cuestionario", "explicar("):
         assert nombre in txt
+
+
+def test_reglas_sin_senal_antigua():
+    txt = client.get("/api/reglas").json()["reglas"]
+    assert "señal(paro_respiratorio)" in txt
+    assert "senal(" not in txt
