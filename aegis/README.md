@@ -3,8 +3,8 @@
 Asistente académico de **orientación inicial en emergencias médicas**.
 No diagnostica ni reemplaza a profesionales de la salud ni al 123.
 
-Prolog es el motor de razonamiento: decide el riesgo, la recomendación, el corte
-del cuestionario y la explicación. Python solo traduce y la web solo muestra.
+Prolog es el motor de razonamiento: decide qué pregunta sigue y con qué opciones,
+el riesgo, la recomendación, el corte del cuestionario y la explicación. Python solo traduce y la web solo muestra.
 
 ```
 aegis/
@@ -57,6 +57,23 @@ npm run dev
 Abre http://localhost:5173. Vite redirige `/api` al backend en el puerto 8000
 (ver `vite.config.js`); el backend además permite CORS desde `localhost:5173`.
 
+## Flujo del cuestionario
+
+Todo el flujo lo decide Prolog (`siguiente_pregunta/2` con `aplica/1`):
+
+0. **Texto libre (opcional):** al iniciar, el usuario cuenta con sus palabras qué
+   pasa ("me duele mucho la cabeza"). Prolog (`interpretar/3`) detecta el motivo y
+   las respuestas que ya dio; el frontend las suma a `respuestas` y Prolog ya no
+   las vuelve a preguntar. Si no se reconoce el motivo, se elige en las tarjetas.
+   También se puede saltar con "Prefiero responder preguntas".
+1. **Preguntas de alarma, para todos:** si la persona responde, si respira
+   normalmente (solo si no responde), si le cuesta mucho respirar y si tiene un
+   sangrado abundante. Si aparece riesgo alto aquí, el cuestionario se corta.
+2. **Motivo de consulta:** la persona elige uno de 12 motivos (dolor de cabeza,
+   herida, fiebre, etc.).
+3. **Preguntas del motivo:** solo salen las que tienen `pertenece(Pregunta, Motivo)`
+   con el motivo elegido, más sus preguntas de seguimiento (`depende/2`).
+
 ## API
 
 ### `POST /api/evaluar`
@@ -64,34 +81,104 @@ Abre http://localhost:5173. Vite redirige `/api` al backend en el puerto 8000
 Sin estado: el frontend envía todas las respuestas en cada petición.
 
 ```json
-{ "respuestas": { "responde": "no", "respira_normal": "no_se" } }
+{ "respuestas": { "responde": "si", "dificultad_grave": "no", "sangrado_abundante": "no", "motivo": "herida" } }
 ```
 
-Responde con `siguiente_pregunta`, `riesgo`, `detener`, `llamar_123`,
-`recomendacion`, `senales` (con `porque`), `terminado` y `progreso`
-(`respondidas` y `total` de preguntas que aplican según `aplica/1`).
+Respuesta:
 
-Cada `Id` debe existir como `pregunta/2` y cada valor debe ser `si`, `no` o
-`no_se`; si no, responde 422.
+```json
+{
+  "siguiente_pregunta": {
+    "id": "golpe_cabeza",
+    "texto": "¿Se golpeó la cabeza?",
+    "opciones": [
+      { "valor": "si", "texto": "Sí" },
+      { "valor": "no", "texto": "No" },
+      { "valor": "no_se", "texto": "No sé" }
+    ]
+  },
+  "riesgo": "bajo",
+  "detener": false,
+  "llamar_123": false,
+  "recomendacion": "No se detectan señales de peligro. ...",
+  "senales": [
+    { "id": "...", "nombre": "...", "nivel": "alto | medio | bajo",
+      "porque": [ { "id": "motivo", "pregunta": "¿Cuál es el motivo principal de la consulta?",
+                    "respuesta": "herida", "texto_respuesta": "Herida, golpe o caída" } ] }
+  ],
+  "motivo": { "valor": "herida", "texto": "Herida, golpe o caída" },
+  "terminado": false,
+  "progreso": { "respondidas": 4, "total": 10 }
+}
+```
+
+- `opciones` sale de `opciones(P, L)` en Prolog: una lista de objetos
+  `{ valor, texto }`. La mayoría de preguntas usan Sí / No / No sé; `motivo` tiene
+  12 opciones y `dolor_intensidad` tiene `leve`, `moderado` e `intenso`.
+- `motivo` es el motivo elegido, o `null` si todavía no hay.
+- `porque` lista las respuestas que activaron cada señal; `texto_respuesta` es el
+  texto de la opción elegida.
+- `progreso.total` cuenta las preguntas que aplican según `aplica/1`, así que
+  crece cuando se elige el motivo.
+
+Cada respuesta se valida con `valor_valido(P, V)` de Prolog: la pregunta debe
+existir y el valor debe estar entre sus opciones (por ejemplo, `motivo = si` o
+`responde = leve` no son válidos). Si no, responde 422.
+
+### `POST /api/interpretar`
+
+Lee el texto libre del usuario. Todo el reconocimiento lo hace Prolog con
+`interpretar(Texto, Motivo, Detectados)`: pasa el texto a minúsculas y sin tildes,
+lo parte en cláusulas (comas, punto, " y ", " pero "), busca frases conocidas
+(`frase_motivo/2`, `frase_respuesta/3`) ignorando las negadas con "no", "sin" o
+"nunca", y si hay varios motivos elige el más grave.
+
+```json
+{ "texto": "me duele mucho la cabeza" }
+```
+
+El texto debe tener entre 1 y 500 caracteres; si no, responde 422.
+
+```json
+{
+  "motivo": { "valor": "dolor_cabeza", "texto": "Dolor de cabeza" },
+  "detectados": [
+    { "pregunta": "dolor_intensidad", "texto_pregunta": "¿Qué tan fuerte es el dolor?",
+      "valor": "intenso", "texto_respuesta": "Muy fuerte", "frase": "duele mucho" }
+  ]
+}
+```
+
+Si no se reconoce ningún motivo, `motivo` es `null`. Los textos de pregunta y de
+opción salen de `pregunta/2` y `opciones/2`. Para seguir, el frontend envía a
+`/api/evaluar` el motivo (`motivo: valor`) y cada respuesta detectada junto con
+las demás.
 
 ### `GET /api/reglas`
 
 Devuelve el texto (`listing`) de `señal/1`, `riesgo/1`, `debe_llamar_123/0`,
-`detener_cuestionario/0` y `explicar/2`.
+`detener_cuestionario/0` y `explicar/2`. No se muestra en la interfaz; sirve
+para revisar las reglas.
 
 ## Notas
 
 - En cada petición el backend ejecuta `reiniciar`, hace `assertz(respuesta(Id, Valor))`
-  por cada respuesta (pasando los valores como parámetros, nunca armando texto) y
-  consulta a Prolog. Un `threading.Lock` protege la base global.
-- Prueba 6 ("todas las respuestas en no"): recorre el flujo real respondiendo
-  "no" a todo, salvo `responde`, que es de polaridad inversa ("no" = la persona
-  está inconsciente, lo que Prolog clasifica como riesgo alto). Ahí se responde "si".
+  por cada respuesta (pasando los valores como parámetros, nunca armando texto),
+  consulta a Prolog y vuelve a ejecutar `reiniciar`. Un `threading.Lock` protege
+  la base global.
+- Las pruebas recorren el flujo real de cada uno de los 12 motivos y comprueban
+  que siempre termina con 11 preguntas o menos.
 
 ## Interfaz
 
-- Intro de bienvenida con tres diapositivas (se puede saltar; se recuerda en
+- Intro en la que el avatar explica el flujo (se puede omitir; se recuerda en
   `localStorage` y se vuelve a ver con el botón "Ver intro" del encabezado).
+- Los botones de respuesta se crean a partir de `opciones`. El motivo se muestra
+  como una cuadrícula de tarjetas con íconos y la intensidad del dolor como una
+  escala de color (verde, amarillo, naranja) con el texto siempre escrito.
+- Cuando hay motivo, aparece la etiqueta "Motivo: …" y se incluye en el resumen.
+- El panel "Razonamiento de Prolog" muestra las frases reconocidas en el texto y
+  qué respuesta anotó cada una; el resumen incluye el texto que escribió el usuario.
 - Avatar original en SVG con estados: reposo, pensando, hablando y alerta; su
   color sigue el riesgo que devuelve Prolog.
 - Animaciones con `framer-motion` e íconos de `lucide-react`. Si el sistema tiene

@@ -16,6 +16,10 @@ app.add_middleware(
 )
 
 
+class TextoLibre(BaseModel):
+    texto: str = Field(min_length=1, max_length=500)
+
+
 class Evaluacion(BaseModel):
     respuestas: dict[str, str] = Field(default_factory=dict)
 
@@ -26,6 +30,11 @@ def evaluar(datos: Evaluacion):
         return motor.evaluar(datos.respuestas)
     except motor.RespuestaInvalida as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+
+@app.post("/api/interpretar")
+def interpretar(datos: TextoLibre):
+    return motor.interpretar(datos.texto)
 
 
 @app.get("/api/reglas")

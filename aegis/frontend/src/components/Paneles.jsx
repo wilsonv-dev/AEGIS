@@ -1,9 +1,8 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { Brain, Check, ChevronDown, Copy, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react'
+import { Brain, Check, ChevronDown, Copy, MessageSquareText, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 
-// Solo presentación: etiquetas y colores para lo que decide Prolog.
-export const ETIQUETA = { si: 'Sí', no: 'No', no_se: 'No sé' }
+// Solo presentación: colores e íconos para lo que decide Prolog.
 export const RIESGO = {
   alto: { texto: 'Riesgo alto', luz: '#ef4444', icono: ShieldAlert, chip: 'bg-red-500/15 text-red-200 ring-red-500/40', iconoColor: 'text-red-300 bg-red-500/15 ring-red-500/40' },
   medio: { texto: 'Riesgo medio', luz: '#f59e0b', icono: TriangleAlert, chip: 'bg-amber-400/15 text-amber-100 ring-amber-400/40', iconoColor: 'text-amber-200 bg-amber-400/15 ring-amber-400/40' },
@@ -71,7 +70,7 @@ export function Semaforo({ riesgo }) {
 
 /* ---------------- Razonamiento de Prolog ---------------- */
 
-export function Razonamiento({ estado }) {
+export function Razonamiento({ estado, interpretacion }) {
   const [abierto, setAbierto] = useState(true)
   const senales = estado?.senales ?? []
 
@@ -101,6 +100,7 @@ export function Razonamiento({ estado }) {
             className="overflow-hidden"
           >
             <div className="space-y-3 px-5 pb-5">
+              {interpretacion && <FrasesReconocidas interpretacion={interpretacion} />}
               <p className="text-xs font-semibold text-slate-300">Señales activas</p>
               {senales.length === 0 ? (
                 <p className="text-sm text-slate-400">Ninguna señal activa por ahora.</p>
@@ -115,6 +115,41 @@ export function Razonamiento({ estado }) {
           </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  )
+}
+
+function FrasesReconocidas({ interpretacion }) {
+  const { motivo, detectados } = interpretacion
+  return (
+    <div className="rounded-xl bg-black/30 p-3 ring-1 ring-white/5">
+      <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+        <MessageSquareText className="h-3.5 w-3.5 text-sky-300" /> Frases reconocidas
+      </p>
+      {detectados.length === 0 ? (
+        <p className="mt-2 text-xs text-slate-400">
+          {motivo ? 'Solo se reconoció el motivo.' : 'No se reconoció ninguna frase.'}
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-1.5">
+          {detectados.map((d, i) => (
+            <motion.li
+              key={d.pregunta}
+              initial={{ opacity: 0, x: 12 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ delay: i * 0.08 }}
+              className="text-xs text-slate-300"
+            >
+              <span className="font-semibold text-sky-200">«{d.frase}»</span>
+              <span className="text-slate-500"> → </span>
+              {d.texto_pregunta} <span className="font-semibold text-white">= {d.texto_respuesta}</span>
+            </motion.li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-2 text-xs text-slate-400">
+        Motivo detectado: <span className="font-semibold text-slate-200">{motivo ? motivo.texto : 'ninguno'}</span>
+      </p>
     </div>
   )
 }
@@ -138,7 +173,7 @@ function TarjetaSenal({ s, i }) {
         {s.porque.map((p) => (
           <li key={p.id} className="flex justify-between gap-3 text-xs text-slate-300">
             <span>{p.pregunta}</span>
-            <span className="shrink-0 font-semibold text-slate-100">{ETIQUETA[p.respuesta]}</span>
+            <span className="shrink-0 text-right font-semibold text-slate-100">{p.texto_respuesta}</span>
           </li>
         ))}
       </ul>
@@ -148,28 +183,30 @@ function TarjetaSenal({ s, i }) {
 
 /* ---------------- Resumen ---------------- */
 
-function textoResumen(estado, historial) {
+function textoResumen(estado, historial, textoUsuario) {
   return [
     'AEGIS - Resumen para el operador del 123',
+    ...(textoUsuario ? [`Lo que contó el usuario: "${textoUsuario}"`] : []),
     `Riesgo: ${RIESGO[estado.riesgo].texto}`,
+    `Motivo de consulta: ${estado.motivo ? estado.motivo.texto : 'Sin elegir todavía'}`,
     '',
     'Señales detectadas:',
     ...(estado.senales.length ? estado.senales.map((s) => `- ${s.nombre} (${s.nivel})`) : ['- Ninguna']),
     '',
     'Respuestas:',
-    ...(historial.length ? historial.map((h) => `- ${h.texto} ${ETIQUETA[h.valor]}`) : ['- Sin respuestas todavía']),
+    ...(historial.length ? historial.map((h) => `- ${h.texto} ${h.textoRespuesta}`) : ['- Sin respuestas todavía']),
     '',
     `Recomendación: ${estado.recomendacion}`,
   ].join('\n')
 }
 
-export function Resumen({ estado, historial, onCerrar }) {
+export function Resumen({ estado, historial, textoUsuario, onCerrar }) {
   const [copiado, setCopiado] = useState(false)
   const r = RIESGO[estado.riesgo]
   const Icono = r.icono
 
   async function copiar() {
-    const texto = textoResumen(estado, historial)
+    const texto = textoResumen(estado, historial, textoUsuario)
     let ok = false
     try {
       await navigator.clipboard.writeText(texto)
@@ -225,6 +262,16 @@ export function Resumen({ estado, historial, onCerrar }) {
 
       <p className="mt-4 text-base leading-relaxed text-white">{estado.recomendacion}</p>
 
+      {textoUsuario && (
+        <>
+          <h3 className="mt-5 text-xs font-semibold uppercase tracking-[.2em] text-slate-400">Lo que contó el usuario</h3>
+          <p className="mt-2 rounded-xl bg-black/30 px-3 py-2 text-sm italic text-slate-200 ring-1 ring-white/5">«{textoUsuario}»</p>
+        </>
+      )}
+
+      <h3 className="mt-5 text-xs font-semibold uppercase tracking-[.2em] text-slate-400">Motivo de consulta</h3>
+      <p className="mt-2 text-sm">{estado.motivo ? estado.motivo.texto : <span className="text-slate-400">Sin elegir todavía.</span>}</p>
+
       <h3 className="mt-5 text-xs font-semibold uppercase tracking-[.2em] text-slate-400">Señales</h3>
       {estado.senales.length ? (
         <ul className="mt-2 space-y-1 text-sm">
@@ -243,8 +290,11 @@ export function Resumen({ estado, historial, onCerrar }) {
         <ul className="mt-2 divide-y divide-white/5 text-sm">
           {historial.map((h) => (
             <li key={h.id} className="flex justify-between gap-4 py-1.5">
-              <span className="text-slate-300">{h.texto}</span>
-              <span className="shrink-0 font-semibold">{ETIQUETA[h.valor]}</span>
+              <span className="text-slate-300">
+                {h.texto}
+                {h.delTexto && <span className="ml-2 rounded bg-sky-400/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sky-200">del texto</span>}
+              </span>
+              <span className="shrink-0 text-right font-semibold">{h.textoRespuesta}</span>
             </li>
           ))}
         </ul>

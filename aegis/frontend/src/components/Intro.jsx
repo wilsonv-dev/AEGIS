@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import Avatar from './Avatar'
 
 // Una nueva clave permite mostrar la intro renovada a quienes vieron la anterior.
-const CLAVE = 'aegis_intro_vista_v2'
+const CLAVE = 'aegis_intro_vista_v4'
 
 export function introVista() {
   try {
@@ -30,12 +30,12 @@ const MENSAJES = [
   },
   {
     titulo: '¿Cómo puedo ayudarte?',
-    texto: 'Te haré preguntas sobre la persona que necesita ayuda. Analizaré tus respuestas para orientarte sobre el nivel de riesgo y los siguientes pasos.',
+    texto: 'Cuéntame con tus palabras qué está pasando, por ejemplo «me duele mucho la cabeza». Entenderé el motivo y lo que ya me dijiste, y solo te preguntaré lo que falta. Al final te oriento sobre el nivel de riesgo.',
     duracion: 12000,
   },
   {
     titulo: 'Usarme es muy sencillo.',
-    texto: 'Responde cada pregunta con Sí, No o No sé. Si tienes dudas, elige No sé. No necesitas conocimientos médicos para responder.',
+    texto: 'Escribe lo que pasa o, si prefieres, responde preguntas. Luego toca la opción que mejor lo describa: Sí, No o No sé, el motivo o qué tan fuerte es el dolor. Si tienes dudas, elige No sé.',
     duracion: 11000,
   },
   {

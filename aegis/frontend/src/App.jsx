@@ -1,12 +1,14 @@
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'framer-motion'
-import { CirclePlay, Phone, RotateCcw, Siren } from 'lucide-react'
+import { CirclePlay, ClipboardList, Phone, RotateCcw, SendHorizontal, Siren } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { evaluar } from './api'
+import { evaluar, interpretar } from './api'
 import Avatar from './components/Avatar'
 import Intro, { introVista } from './components/Intro'
-import { ETIQUETA, RIESGO, Razonamiento, Resumen, Semaforo, tarjeta } from './components/Paneles'
+import Opciones from './components/Opciones'
+import { RIESGO, Razonamiento, Resumen, Semaforo, tarjeta } from './components/Paneles'
 
-// El frontend no decide nada: riesgo, señales, corte y recomendación vienen de Prolog.
+// El frontend no decide nada: riesgo, señales, corte, qué pregunta sigue, sus
+// opciones y lo que se entiende del texto libre vienen de Prolog.
 const ESCRIBIENDO_MS = 600
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -19,6 +21,10 @@ export default function App() {
   const [error, setError] = useState(null)
   const [verResumen, setVerResumen] = useState(false)
   const [hablar, setHablar] = useState(0)
+  // 'texto': esperando que el usuario cuente qué pasa; 'preguntas': flujo normal.
+  const [modo, setModo] = useState('texto')
+  const [textoUsuario, setTextoUsuario] = useState('')
+  const [interpretacion, setInterpretacion] = useState(null)
   const finRef = useRef(null)
   const consulta = useRef(0)
 
@@ -49,33 +55,85 @@ export default function App() {
   }
 
   function nuevaConsulta() {
+    consulta.current++
+    setCargando(false)
+    setError(null)
     setRespuestas({})
     setEstado(null)
     setVerResumen(false)
-    const inicio = [{ tipo: 'bienvenida' }]
-    setMensajes(inicio)
-    consultar({}, inicio)
+    setModo('texto')
+    setTextoUsuario('')
+    setInterpretacion(null)
+    setMensajes([{ tipo: 'bienvenida' }, { tipo: 'pedirTexto' }])
+  }
+
+  function prefieroPreguntas() {
+    if (cargando) return
+    setModo('preguntas')
+    consultar({}, mensajes)
+  }
+
+  async function enviarTexto(texto) {
+    if (cargando) return
+    const id = ++consulta.current
+    setModo('preguntas')
+    setTextoUsuario(texto)
+    const previos = [...mensajes, { tipo: 'textoLibre', texto }]
+    setMensajes(previos)
+    setCargando(true)
+    setError(null)
+    let res
+    try {
+      ;[res] = await Promise.all([interpretar(texto), esperar(ESCRIBIENDO_MS)])
+    } catch (e) {
+      if (id !== consulta.current) return
+      setError(e.message)
+      setModo('texto')
+      setMensajes(mensajes)
+      setCargando(false)
+      return
+    }
+    if (id !== consulta.current) return
+    setInterpretacion(res)
+    const nuevas = {}
+    if (res.motivo) nuevas.motivo = res.motivo.valor
+    for (const d of res.detectados) nuevas[d.pregunta] = d.valor
+    setRespuestas(nuevas)
+    consultar(nuevas, [...previos, { tipo: 'entendido', ...res }])
   }
 
   useEffect(() => {
     nuevaConsulta()
   }, [])
 
+  // Respuestas anotadas a partir del texto (motivo y frases reconocidas).
+  const anotadas = interpretacion
+    ? [
+        ...(interpretacion.motivo
+          ? [{ id: 'motivo', texto: '¿Cuál es el motivo principal de la consulta?', textoRespuesta: interpretacion.motivo.texto, delTexto: true }]
+          : []),
+        ...interpretacion.detectados.map((d) => ({ id: d.pregunta, texto: d.texto_pregunta, textoRespuesta: d.texto_respuesta, delTexto: true })),
+      ]
+    : []
+
   useEffect(() => {
     finRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [mensajes, cargando, verResumen])
 
-  function responder(valor) {
+  function responder(opcion) {
     const p = estado?.siguiente_pregunta
     if (!p || cargando || estado.terminado) return
-    const nuevas = { ...respuestas, [p.id]: valor }
+    const nuevas = { ...respuestas, [p.id]: opcion.valor }
     setRespuestas(nuevas)
-    const previos = [...mensajes, { tipo: 'respuesta', id: p.id, texto: p.texto, valor }]
+    const previos = [
+      ...mensajes,
+      { tipo: 'respuesta', id: p.id, texto: p.texto, valor: opcion.valor, textoRespuesta: opcion.texto },
+    ]
     setMensajes(previos)
     consultar(nuevas, previos)
   }
 
-  const historial = mensajes.filter((m) => m.tipo === 'respuesta')
+  const historial = [...anotadas, ...mensajes.filter((m) => m.tipo === 'respuesta')]
   const puedeResponder = estado && !estado.terminado && estado.siguiente_pregunta && !cargando
   const riesgo = estado?.riesgo ?? 'bajo'
   const estadoAvatar = riesgo === 'alto' ? 'alerta' : cargando ? 'pensando' : 'reposo'
@@ -103,18 +161,16 @@ export default function App() {
                 </div>
               )}
               {verResumen && estado && (
-                <Resumen estado={estado} historial={historial} onCerrar={estado.terminado ? null : () => setVerResumen(false)} />
+                <Resumen estado={estado} historial={historial} textoUsuario={textoUsuario} onCerrar={estado.terminado ? null : () => setVerResumen(false)} />
               )}
               <div ref={finRef} />
             </div>
 
             <div className="border-t border-white/10 p-4">
-              {puedeResponder || (cargando && !estado?.terminado) ? (
-                <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                  {['si', 'no', 'no_se'].map((op) => (
-                    <BotonRespuesta key={op} op={op} onClick={() => responder(op)} disabled={!puedeResponder} />
-                  ))}
-                </div>
+              {modo === 'texto' ? (
+                <EntradaTexto onEnviar={enviarTexto} onPreguntas={prefieroPreguntas} disabled={cargando} />
+              ) : puedeResponder || (cargando && !estado?.terminado) ? (
+                <Opciones pregunta={estado?.siguiente_pregunta} onElegir={responder} disabled={!puedeResponder} />
               ) : (
                 <motion.button
                   whileHover={{ scale: 1.01 }}
@@ -130,8 +186,8 @@ export default function App() {
 
           <aside className="space-y-6 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:self-start lg:overflow-y-auto lg:pb-2">
             <Semaforo riesgo={estado?.riesgo} />
-            <Razonamiento estado={estado} />
-            {puedeResponder && (
+            <Razonamiento estado={estado} interpretacion={interpretacion} />
+            {(puedeResponder || modo === 'texto') && (
               <button
                 onClick={nuevaConsulta}
                 className="flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm text-slate-400 ring-1 ring-white/10 hover:bg-white/5 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
@@ -221,11 +277,26 @@ function CabeceraChat({ estado, riesgo, estadoAvatar, hablar, cargando }) {
               {leyenda[estadoAvatar]}
             </motion.p>
           </AnimatePresence>
+          <div className="mt-2 flex flex-wrap gap-2">
+          <AnimatePresence>
+            {estado?.motivo && (
+              <motion.span
+                key={estado.motivo.valor}
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.9 }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-sky-400/15 px-2.5 py-0.5 text-xs font-semibold text-sky-100 ring-1 ring-sky-400/40"
+              >
+                <ClipboardList className="h-3.5 w-3.5" /> Motivo: {estado.motivo.texto}
+              </motion.span>
+            )}
+          </AnimatePresence>
           {estado && (
-            <span className={`mt-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 lg:hidden ${RIESGO[riesgo].chip}`}>
+            <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 lg:hidden ${RIESGO[riesgo].chip}`}>
               <span className="h-2 w-2 rounded-full" style={{ backgroundColor: RIESGO[riesgo].luz }} /> {RIESGO[riesgo].texto}
             </span>
           )}
+          </div>
         </div>
       </div>
 
@@ -266,17 +337,30 @@ function Mensaje({ m, riesgo }) {
     return (
       <motion.div layout="position" {...entrada} className="flex justify-end">
         <div className="max-w-[80%] rounded-2xl rounded-br-md bg-sky-400 px-4 py-2.5 font-semibold text-slate-950 shadow-lg shadow-sky-900/30">
-          {ETIQUETA[m.valor]}
+          {m.textoRespuesta}
         </div>
       </motion.div>
     )
+
+  if (m.tipo === 'textoLibre')
+    return (
+      <motion.div layout="position" {...entrada} className="flex justify-end">
+        <div className="max-w-[80%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-sky-400 px-4 py-2.5 font-medium text-slate-950 shadow-lg shadow-sky-900/30">
+          {m.texto}
+        </div>
+      </motion.div>
+    )
+
+  if (m.tipo === 'entendido') return <Entendido m={m} riesgo={riesgo} />
 
   if (m.tipo === 'alerta') return <AlertaCorte />
 
   const texto =
     m.tipo === 'bienvenida'
-      ? 'Hola, soy AEGIS. Te haré preguntas cortas sobre la persona que necesita ayuda. Responde con Sí, No o No sé.'
-      : m.tipo === 'fin'
+      ? 'Hola, soy AEGIS. Voy a orientarte paso a paso y solo te preguntaré lo necesario.'
+      : m.tipo === 'pedirTexto'
+        ? 'Cuéntame qué está pasando. Por ejemplo: «me duele mucho la cabeza» o «me corté y sangra mucho».'
+        : m.tipo === 'fin'
         ? 'Terminamos el cuestionario. Abajo tienes el resumen.'
         : m.texto
   return (
@@ -284,7 +368,7 @@ function Mensaje({ m, riesgo }) {
       <Avatar riesgo={riesgo} tamano={32} />
       <div
         className={`max-w-[80%] rounded-2xl rounded-bl-md border border-white/10 bg-slate-800/70 px-4 py-2.5 backdrop-blur ${
-          m.tipo === 'pregunta' ? 'text-base font-medium text-white' : 'text-sm text-slate-300'
+          m.tipo === 'pregunta' || m.tipo === 'pedirTexto' ? 'text-base font-medium text-white' : 'text-sm text-slate-300'
         }`}
       >
         {texto}
@@ -339,23 +423,106 @@ function AlertaCorte() {
   )
 }
 
-const ESTILO_OPCION = {
-  si: 'bg-sky-400 text-slate-950 hover:bg-sky-300 shadow-lg shadow-sky-900/30',
-  no: 'bg-slate-700 text-white hover:bg-slate-600',
-  no_se: 'bg-white/5 text-slate-100 ring-1 ring-slate-500 hover:bg-white/10',
+// Convierte una pregunta y su respuesta (ambas de Prolog) en una frase corta:
+// "¿Tiene tos o le cuesta respirar?" + Sí -> "tiene tos o le cuesta respirar".
+function comoAfirmacion(d) {
+  const base = d.texto_pregunta.replace(/^¿/, '').replace(/\?$/, '')
+  const frase = base.charAt(0).toLowerCase() + base.slice(1)
+  if (d.valor === 'si') return frase
+  if (d.valor === 'no') return `no: ${frase}`
+  if (d.valor === 'no_se') return `no sabe: ${frase}`
+  return `${frase}: ${d.texto_respuesta.toLowerCase()}`
 }
 
-function BotonRespuesta({ op, onClick, disabled }) {
+function Entendido({ m, riesgo }) {
+  const esPaciente = m.detectados.some((d) => d.pregunta === 'responde' && d.valor === 'si')
+  const anotados = m.detectados.filter((d) => d.pregunta !== 'responde')
   return (
-    <motion.button
-      onClick={onClick}
-      disabled={disabled}
-      whileHover={disabled ? undefined : { scale: 1.05, y: -2 }}
-      whileTap={disabled ? undefined : { scale: 0.93, y: 1 }}
-      transition={{ type: 'spring', stiffness: 500, damping: 22 }}
-      className={`rounded-xl px-3 py-3.5 text-base font-semibold transition-colors disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${ESTILO_OPCION[op]}`}
-    >
-      {ETIQUETA[op]}
-    </motion.button>
+    <motion.div layout="position" {...entrada} className="flex items-end gap-2.5">
+      <Avatar riesgo={riesgo} tamano={32} />
+      <div className="max-w-[80%] space-y-2 rounded-2xl rounded-bl-md border border-white/10 bg-slate-800/70 px-4 py-2.5 text-sm text-slate-200 backdrop-blur">
+        {m.motivo ? (
+          <p>
+            Entendí que el motivo es <strong className="text-white">{m.motivo.texto}</strong>.
+          </p>
+        ) : (
+          <p>No identifiqué el motivo. Elígelo de la lista cuando te lo pregunte.</p>
+        )}
+        {esPaciente && <p>Veo que eres tú quien tiene los síntomas.</p>}
+        {anotados.length > 0 && (
+          <div>
+            <p>También anoté:</p>
+            <ul className="mt-1 space-y-1">
+              {anotados.map((d) => (
+                <li key={d.pregunta} className="flex gap-2">
+                  <span className="text-sky-300">•</span>
+                  <span>
+                    <strong className="font-semibold text-white">{comoAfirmacion(d)}</strong>{' '}
+                    <span className="text-slate-400">(dijiste «{d.frase}»)</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </motion.div>
+  )
+}
+
+const LIMITE_TEXTO = 500
+
+function EntradaTexto({ onEnviar, onPreguntas, disabled }) {
+  const [texto, setTexto] = useState('')
+  const limpio = texto.trim()
+  const puedeEnviar = limpio.length > 0 && !disabled
+
+  function enviar(e) {
+    e.preventDefault()
+    if (puedeEnviar) onEnviar(limpio)
+  }
+
+  return (
+    <form onSubmit={enviar} className="space-y-2.5">
+      <div className="flex items-end gap-2">
+        <label htmlFor="texto-libre" className="sr-only">
+          Cuéntame qué está pasando
+        </label>
+        <input
+          id="texto-libre"
+          type="text"
+          autoFocus
+          autoComplete="off"
+          maxLength={LIMITE_TEXTO}
+          value={texto}
+          onChange={(e) => setTexto(e.target.value)}
+          disabled={disabled}
+          placeholder="Escribe aquí qué está pasando…"
+          className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/30 px-4 py-3.5 text-base text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-400/40 disabled:opacity-50"
+        />
+        <motion.button
+          type="submit"
+          disabled={!puedeEnviar}
+          whileHover={puedeEnviar ? { scale: 1.05 } : undefined}
+          whileTap={puedeEnviar ? { scale: 0.94 } : undefined}
+          className="flex h-[52px] items-center gap-2 rounded-xl bg-sky-400 px-4 font-semibold text-slate-950 transition-colors hover:bg-sky-300 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <SendHorizontal className="h-5 w-5" /> <span className="hidden sm:inline">Enviar</span>
+        </motion.button>
+      </div>
+      <div className="flex items-center justify-between gap-3 text-xs">
+        <button
+          type="button"
+          onClick={onPreguntas}
+          disabled={disabled}
+          className="rounded text-slate-400 underline decoration-slate-600 underline-offset-4 hover:text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+        >
+          Prefiero responder preguntas
+        </button>
+        <span className="text-slate-500" aria-hidden="true">
+          {texto.length} / {LIMITE_TEXTO}
+        </span>
+      </div>
+    </form>
   )
 }

@@ -8,3 +8,13 @@ export async function evaluar(respuestas) {
   return r.json()
 }
 
+
+export async function interpretar(texto) {
+  const r = await fetch('/api/interpretar', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ texto }),
+  })
+  if (!r.ok) throw new Error(`Error del servidor (${r.status})`)
+  return r.json()
+}
