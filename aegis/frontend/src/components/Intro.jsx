@@ -1,9 +1,9 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { ArrowRight, ChevronLeft, Pause, Play, Phone, SkipForward } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { ArrowRight, ChevronLeft, Pause, Play, Phone, SkipForward, Volume2, VolumeX } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Avatar from './Avatar'
 
-// Una nueva clave permite mostrar la intro renovada a quienes vieron la anterior.
+
 const CLAVE = 'aegis_intro_vista_v4'
 
 export function introVista() {
@@ -50,28 +50,189 @@ const MENSAJES = [
   },
 ]
 
+const soportaVoz =
+  typeof window !== 'undefined' &&
+  'speechSynthesis' in window &&
+  typeof SpeechSynthesisUtterance !== 'undefined'
+
+// Priorizar voces en español 
+function elegirVozEspanol(voces) {
+  const enEspanol = voces.filter((v) => v.lang?.toLowerCase().startsWith('es'))
+  if (enEspanol.length === 0) return null
+  const preferidos = ['es-co', 'es-419', 'es-mx', 'es-es']
+  for (const pref of preferidos) {
+    const exacta = enEspanol.find((v) => v.lang.toLowerCase() === pref)
+    if (exacta) return exacta
+  }
+  return enEspanol[0]
+}
+
 export default function Intro({ onTerminar }) {
   const reducir = useReducedMotion()
   const [paso, setPaso] = useState(0)
   const [pausado, setPausado] = useState(false)
+  const [vozActiva, setVozActiva] = useState(soportaVoz)
+  const [vozHablando, setVozHablando] = useState(false)
+  const [audioBloqueado, setAudioBloqueado] = useState(false)
+  const [voces, setVoces] = useState(() => (soportaVoz ? window.speechSynthesis.getVoices() : []))
+
+  const pasoHabladoRef = useRef(-1)
+  const avanceVozRef = useRef(null)
+  const canceladoRef = useRef(false)
+  const pausadoRef = useRef(pausado)
+  pausadoRef.current = pausado
+
   const mensaje = MENSAJES[paso]
   const ultimo = paso === MENSAJES.length - 1
 
+  const limpiarAvanceVoz = useCallback(() => {
+    if (avanceVozRef.current) {
+      window.clearTimeout(avanceVozRef.current)
+      avanceVozRef.current = null
+    }
+  }, [])
+
+  const detenerVoz = useCallback(() => {
+    canceladoRef.current = true
+    limpiarAvanceVoz()
+    setVozHablando(false)
+    pasoHabladoRef.current = -1
+    if (soportaVoz) {
+      window.speechSynthesis.cancel()
+    }
+  }, [limpiarAvanceVoz])
+
   const terminar = useCallback(() => {
+    detenerVoz()
     marcarVista()
     onTerminar()
-  }, [onTerminar])
+  }, [detenerVoz, onTerminar])
 
   const siguiente = useCallback(() => {
     if (ultimo) terminar()
     else setPaso((actual) => Math.min(actual + 1, MENSAJES.length - 1))
   }, [ultimo, terminar])
 
+  // Cargar voces disponibles cuando el navegador las exponga de forma asíncrona.
+  useEffect(() => {
+    if (!soportaVoz) return undefined
+    const actualizarVoces = () => setVoces(window.speechSynthesis.getVoices())
+    actualizarVoces()
+    window.speechSynthesis.addEventListener?.('voiceschanged', actualizarVoces)
+    return () => window.speechSynthesis.removeEventListener?.('voiceschanged', actualizarVoces)
+  }, [])
+
+  // Hablar el paso actual únicamente dentro de la intro.
+  const hablarPaso = useCallback(
+    (indice) => {
+      if (!soportaVoz) return
+      limpiarAvanceVoz()
+      canceladoRef.current = true
+      window.speechSynthesis.cancel()
+
+      const actual = MENSAJES[indice]
+      const texto = `${actual.titulo} ${actual.texto}`
+      const locucion = new SpeechSynthesisUtterance(texto)
+      const voz = elegirVozEspanol(voces)
+      if (voz) {
+        locucion.voice = voz
+        locucion.lang = voz.lang
+      } else {
+        locucion.lang = 'es-ES'
+      }
+      locucion.rate = 0.98
+      locucion.pitch = 1
+
+      canceladoRef.current = false
+      pasoHabladoRef.current = indice
+
+      locucion.onstart = () => {
+        if (canceladoRef.current) return
+        setAudioBloqueado(false)
+        setVozHablando(true)
+      }
+
+      locucion.onend = () => {
+        if (canceladoRef.current) return
+        setVozHablando(false)
+        pasoHabladoRef.current = -1
+        if (!pausadoRef.current) {
+          avanceVozRef.current = window.setTimeout(siguiente, 750)
+        }
+      }
+
+      locucion.onerror = (e) => {
+        if (canceladoRef.current) return
+        setVozHablando(false)
+        pasoHabladoRef.current = -1
+        if (e?.error === 'not-allowed') {
+          setAudioBloqueado(true)
+        }
+      }
+
+      window.speechSynthesis.speak(locucion)
+    },
+    [limpiarAvanceVoz, siguiente, voces],
+  )
+
+   
+  useEffect(() => {
+    if (!soportaVoz || !vozActiva || pausado) {
+      detenerVoz()
+      return undefined
+    }
+
+    hablarPaso(paso)
+    return () => {
+      detenerVoz()
+    }
+   
+  }, [paso, vozActiva])
+
+  // Sincroniza el botón Pausar/Reanudar con la voz.
+  const alternarPausa = useCallback(() => {
+    const proximo = !pausado
+    setPausado(proximo)
+    if (!soportaVoz || !vozActiva) return
+
+    if (proximo) {
+      limpiarAvanceVoz()
+      if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+        window.speechSynthesis.pause()
+      }
+      setVozHablando(false)
+    } else {
+      setAudioBloqueado(false)
+      if (window.speechSynthesis.paused && pasoHabladoRef.current === paso) {
+        window.speechSynthesis.resume()
+        setVozHablando(true)
+      } else {
+        hablarPaso(paso)
+      }
+    }
+  }, [hablarPaso, limpiarAvanceVoz, paso, pausado, vozActiva])
+
+  const alternarVoz = useCallback(() => {
+    if (!soportaVoz) return
+    if (vozActiva && !audioBloqueado) {
+      setVozActiva(false)
+      detenerVoz()
+      return
+    }
+    setAudioBloqueado(false)
+    setVozActiva(true)
+    if (!pausado) {
+      hablarPaso(paso)
+    }
+  }, [audioBloqueado, detenerVoz, hablarPaso, paso, pausado, vozActiva])
+
+  // Respaldo de avance automático cuando la voz está apagada/bloqueada o como límite máximo de seguridad.
   useEffect(() => {
     if (pausado) return undefined
-    const reloj = window.setTimeout(siguiente, mensaje.duracion)
+    const esperarMs = vozActiva && !audioBloqueado ? mensaje.duracion + 6000 : mensaje.duracion
+    const reloj = window.setTimeout(siguiente, esperarMs)
     return () => window.clearTimeout(reloj)
-  }, [paso, pausado, mensaje.duracion, siguiente])
+  }, [paso, pausado, mensaje.duracion, siguiente, vozActiva, audioBloqueado])
 
   useEffect(() => {
     function tecla(e) {
@@ -116,7 +277,12 @@ export default function Intro({ onTerminar }) {
         <main className="flex flex-1 flex-col items-center justify-center py-8 sm:py-12">
           <div className="grid w-full max-w-4xl items-end gap-7 md:grid-cols-[250px_minmax(0,1fr)] md:gap-9">
             <div className="order-2 flex flex-col items-center md:order-1 md:pb-4">
-              <Avatar tamano={210} hablar={paso + 1} />
+              <Avatar
+                tamano={210}
+                hablar={vozActiva && !audioBloqueado ? 0 : paso + 1}
+                hablandoActivo={vozHablando}
+                pausado={pausado}
+              />
               <p className="mt-3 text-sm font-bold tracking-[.25em] text-emerald-200">AEGIS</p>
               <p className="mt-1 text-xs text-slate-400">Tu asistente virtual</p>
             </div>
@@ -150,20 +316,41 @@ export default function Intro({ onTerminar }) {
               </div>
 
               <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button type="button" disabled={paso === 0} onClick={() => setPaso((actual) => Math.max(0, actual - 1))} aria-label="Mensaje anterior" className="grid h-10 w-10 place-items-center rounded-xl border border-white/15 text-slate-200 hover:bg-white/10 disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400">
                     <ChevronLeft className="h-5 w-5" />
                   </button>
-                  <button type="button" onClick={() => setPausado((actual) => !actual)} className="flex h-10 items-center gap-2 rounded-xl border border-white/15 px-3 text-sm text-slate-200 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400">
+                  <button type="button" onClick={alternarPausa} className="flex h-10 items-center gap-2 rounded-xl border border-white/15 px-3 text-sm text-slate-200 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400">
                     {pausado ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
                     {pausado ? 'Reanudar' : 'Pausar'}
                   </button>
+                  {soportaVoz && (
+                    <button
+                      type="button"
+                      onClick={alternarVoz}
+                      aria-pressed={vozActiva && !audioBloqueado}
+                      className={`flex h-10 items-center gap-2 rounded-xl border px-3 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                        audioBloqueado
+                          ? 'border-emerald-400/60 bg-emerald-400/15 text-emerald-200 hover:bg-emerald-400/25'
+                          : 'border-white/15 text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      {vozActiva && !audioBloqueado ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                      {audioBloqueado ? 'Activar voz' : vozActiva ? 'Silenciar' : 'Activar voz'}
+                    </button>
+                  )}
                 </div>
                 <button type="button" onClick={siguiente} className="flex min-h-10 items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
                   {ultimo ? 'Comenzar' : 'Siguiente'} <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
-              <p className="mt-4 text-xs text-slate-400">{pausado ? 'Avance automático en pausa.' : 'Los mensajes avanzan automáticamente. Puedes pausarlos o saltar la introducción.'}</p>
+              <p className="mt-4 text-xs text-slate-400">
+                {pausado
+                  ? 'Avance automático en pausa.'
+                  : audioBloqueado
+                    ? 'El navegador bloqueó el audio automático. Pulsa «Activar voz» si quieres escucharlo.'
+                    : 'Los mensajes avanzan automáticamente. Puedes pausarlos, silenciarlos o saltar la introducción.'}
+              </p>
             </div>
           </div>
         </main>

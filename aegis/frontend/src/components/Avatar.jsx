@@ -26,6 +26,7 @@ export default function Avatar({
   riesgo = 'bajo',
   estado = 'reposo',
   hablar = 0,
+  hablandoActivo = false,
   tamano = 96,
   pausado = false,
   duracionHabla = 2600,
@@ -40,6 +41,7 @@ export default function Avatar({
   const pensando = estado === 'pensando'
 
   const animar = !reducir && tamano >= 64
+  const bocaActiva = (hablando || hablandoActivo) && !pausado && !pensando && animar
 
   // Movimiento de boca cuando aparece un nuevo mensaje.
   useEffect(() => {
@@ -180,14 +182,14 @@ export default function Avatar({
       <motion.div
         className="relative h-full w-full"
         animate={
-          animar && hablando && !pausado
+          bocaActiva
             ? { y: [0, -4, 0] }
             : { y: 0 }
         }
         transition={{
           duration: 0.9,
           repeat:
-            animar && hablando && !pausado
+            bocaActiva
               ? Infinity
               : 0,
           ease: 'easeInOut',
@@ -372,7 +374,7 @@ export default function Avatar({
           />
 
           {/* Boca expresiva */}
-          {hablando && !pausado && !pensando && animar ? (
+          {bocaActiva ? (
             <motion.ellipse
               cx="60"
               cy="82"
