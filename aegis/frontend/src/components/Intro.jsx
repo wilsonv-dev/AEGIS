@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { ArrowRight, ChevronLeft, Pause, Play, Phone, SkipForward, Volume2, VolumeX } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Avatar from './Avatar'
 
 
@@ -55,16 +55,74 @@ const soportaVoz =
   'speechSynthesis' in window &&
   typeof SpeechSynthesisUtterance !== 'undefined'
 
-// Priorizar voces en español 
-function elegirVozEspanol(voces) {
-  const enEspanol = voces.filter((v) => v.lang?.toLowerCase().startsWith('es'))
-  if (enEspanol.length === 0) return null
-  const preferidos = ['es-co', 'es-419', 'es-mx', 'es-es']
-  for (const pref of preferidos) {
-    const exacta = enEspanol.find((v) => v.lang.toLowerCase() === pref)
-    if (exacta) return exacta
+const CLAVE_VOZ = 'aegis_voz'
+
+// Cómo se pronuncian algunas palabras (solo cambia lo que se oye, no lo que se lee).
+const PRONUNCIACION = [
+  [/\bAEGIS\b/g, 'Égis'],
+  [/\b123\b/g, 'uno, dos, tres'],
+  [/[«»]/g, ''],
+]
+
+function textoHablado(m) {
+  let t = `${m.titulo} ${m.texto}`
+  for (const [patron, reemplazo] of PRONUNCIACION) t = t.replace(patron, reemplazo)
+  return t
+}
+
+// Frase por frase: pausas más naturales y evita el corte de Chrome en textos largos.
+function enFrases(texto) {
+  return texto.split(/(?<=[.!?:])\s+/).map((f) => f.trim()).filter(Boolean)
+}
+
+// Las voces "naturales" (Edge: Salome, Dalia, Gonzalo…; Chrome: Google español) suenan
+// mucho mejor que las clásicas. Se prefiere español de Colombia y luego de Latinoamérica.
+function puntuarVoz(v) {
+  const lang = (v.lang || '').toLowerCase().replace('_', '-')
+  if (!lang.startsWith('es')) return -1
+  const nombre = v.name.toLowerCase()
+  let p = 0
+  if (/natural|neural|premium|enhanced|mejorada/.test(nombre)) p += 50
+  else if (/online|google/.test(nombre)) p += 30
+  p += { 'es-co': 20, 'es-mx': 16, 'es-us': 14, 'es-419': 14 }[lang] ?? (lang === 'es-es' ? 8 : 10)
+  return p
+}
+
+function vocesEnEspanol(voces) {
+  return voces.filter((v) => puntuarVoz(v) >= 0).sort((a, b) => puntuarVoz(b) - puntuarVoz(a))
+}
+
+function esNatural(v) {
+  return /natural|neural|premium|enhanced|mejorada|online|google/i.test(v.name)
+}
+
+function nombreCorto(v) {
+  return v.name
+    .replace(/^(Microsoft|Google)\s+/, '')
+    .replace(/\s+Online\s+\(Natural\)/i, '')
+    .replace(/\s+-\s+Spanish\s*/i, ' ')
+    .trim()
+}
+
+function leerVozGuardada() {
+  try {
+    return localStorage.getItem(CLAVE_VOZ)
+  } catch {
+    return null
   }
-  return enEspanol[0]
+}
+
+function guardarVoz(uri) {
+  try {
+    localStorage.setItem(CLAVE_VOZ, uri)
+  } catch {
+    // Si no se puede guardar, se elige la mejor voz cada vez.
+  }
+}
+
+// Duración estimada al hablar (unos 430 ms por palabra) para el avance de respaldo.
+function estimarMs(m) {
+  return `${m.titulo} ${m.texto}`.split(/\s+/).length * 430
 }
 
 export default function Intro({ onTerminar }) {
@@ -75,32 +133,44 @@ export default function Intro({ onTerminar }) {
   const [vozHablando, setVozHablando] = useState(false)
   const [audioBloqueado, setAudioBloqueado] = useState(false)
   const [voces, setVoces] = useState(() => (soportaVoz ? window.speechSynthesis.getVoices() : []))
+  const [vocesListas, setVocesListas] = useState(() => voces.length > 0)
+  const [vozId, setVozId] = useState(leerVozGuardada)
 
-  const pasoHabladoRef = useRef(-1)
-  const avanceVozRef = useRef(null)
-  const canceladoRef = useRef(false)
+  const tokenRef = useRef(0) // cada locución nueva invalida las anteriores
+  const temporizadorRef = useRef(null)
+  const vigilanteRef = useRef(null)
+  const colaRef = useRef({ paso: -1, frase: 0 })
+  const locucionRef = useRef(null) // evita que el navegador descarte la locución en curso
   const pausadoRef = useRef(pausado)
   pausadoRef.current = pausado
 
   const mensaje = MENSAJES[paso]
   const ultimo = paso === MENSAJES.length - 1
 
-  const limpiarAvanceVoz = useCallback(() => {
-    if (avanceVozRef.current) {
-      window.clearTimeout(avanceVozRef.current)
-      avanceVozRef.current = null
-    }
+  const opcionesVoz = useMemo(() => vocesEnEspanol(voces), [voces])
+  const voz = opcionesVoz.find((v) => v.voiceURI === vozId) ?? opcionesVoz[0] ?? null
+  const sinVozEspanol = soportaVoz && vocesListas && !voz
+  const vozUsable = soportaVoz && vozActiva && !audioBloqueado
+
+  const limpiarTemporizadores = useCallback(() => {
+    window.clearTimeout(temporizadorRef.current)
+    window.clearTimeout(vigilanteRef.current)
+    temporizadorRef.current = null
+    vigilanteRef.current = null
   }, [])
 
-  const detenerVoz = useCallback(() => {
-    canceladoRef.current = true
-    limpiarAvanceVoz()
+  // Calla sin olvidar en qué frase iba (para reanudar).
+  const callarVoz = useCallback(() => {
+    tokenRef.current++
+    limpiarTemporizadores()
     setVozHablando(false)
-    pasoHabladoRef.current = -1
-    if (soportaVoz) {
-      window.speechSynthesis.cancel()
-    }
-  }, [limpiarAvanceVoz])
+    if (soportaVoz) window.speechSynthesis.cancel()
+  }, [limpiarTemporizadores])
+
+  const detenerVoz = useCallback(() => {
+    callarVoz()
+    colaRef.current = { paso: -1, frase: 0 }
+  }, [callarVoz])
 
   const terminar = useCallback(() => {
     detenerVoz()
@@ -113,104 +183,110 @@ export default function Intro({ onTerminar }) {
     else setPaso((actual) => Math.min(actual + 1, MENSAJES.length - 1))
   }, [ultimo, terminar])
 
-  // Cargar voces disponibles cuando el navegador las exponga de forma asíncrona.
+  // Las voces llegan de forma asíncrona; si no llegan en 1,5 s se sigue sin ellas.
   useEffect(() => {
     if (!soportaVoz) return undefined
-    const actualizarVoces = () => setVoces(window.speechSynthesis.getVoices())
-    actualizarVoces()
-    window.speechSynthesis.addEventListener?.('voiceschanged', actualizarVoces)
-    return () => window.speechSynthesis.removeEventListener?.('voiceschanged', actualizarVoces)
+    const actualizar = () => {
+      const lista = window.speechSynthesis.getVoices()
+      setVoces(lista)
+      if (lista.length) setVocesListas(true)
+    }
+    actualizar()
+    const espera = window.setTimeout(() => setVocesListas(true), 1500)
+    window.speechSynthesis.addEventListener?.('voiceschanged', actualizar)
+    return () => {
+      window.clearTimeout(espera)
+      window.speechSynthesis.removeEventListener?.('voiceschanged', actualizar)
+    }
   }, [])
 
-  // Hablar el paso actual únicamente dentro de la intro.
+  // Habla el mensaje frase por frase, con una pausa corta entre frases.
   const hablarPaso = useCallback(
-    (indice) => {
+    (indice, desde = 0) => {
       if (!soportaVoz) return
-      limpiarAvanceVoz()
-      canceladoRef.current = true
-      window.speechSynthesis.cancel()
+      callarVoz()
+      const token = tokenRef.current
+      const frases = enFrases(textoHablado(MENSAJES[indice]))
+      const natural = voz ? esNatural(voz) : false
+      let inicio = false
 
-      const actual = MENSAJES[indice]
-      const texto = `${actual.titulo} ${actual.texto}`
-      const locucion = new SpeechSynthesisUtterance(texto)
-      const voz = elegirVozEspanol(voces)
-      if (voz) {
-        locucion.voice = voz
-        locucion.lang = voz.lang
-      } else {
-        locucion.lang = 'es-ES'
-      }
-      locucion.rate = 0.98
-      locucion.pitch = 1
-
-      canceladoRef.current = false
-      pasoHabladoRef.current = indice
-
-      locucion.onstart = () => {
-        if (canceladoRef.current) return
-        setAudioBloqueado(false)
-        setVozHablando(true)
-      }
-
-      locucion.onend = () => {
-        if (canceladoRef.current) return
-        setVozHablando(false)
-        pasoHabladoRef.current = -1
-        if (!pausadoRef.current) {
-          avanceVozRef.current = window.setTimeout(siguiente, 750)
-        }
-      }
-
-      locucion.onerror = (e) => {
-        if (canceladoRef.current) return
-        setVozHablando(false)
-        pasoHabladoRef.current = -1
-        if (e?.error === 'not-allowed') {
+      // Si el navegador no empieza a hablar (audio bloqueado sin aviso), no se queda esperando.
+      vigilanteRef.current = window.setTimeout(() => {
+        if (token === tokenRef.current && !inicio) {
+          window.speechSynthesis.cancel()
           setAudioBloqueado(true)
         }
-      }
+      }, 4000)
 
-      window.speechSynthesis.speak(locucion)
+      const decir = (i) => {
+        if (token !== tokenRef.current) return
+        if (i >= frases.length) {
+          setVozHablando(false)
+          colaRef.current = { paso: -1, frase: 0 }
+          if (!pausadoRef.current) temporizadorRef.current = window.setTimeout(siguiente, 700)
+          return
+        }
+        colaRef.current = { paso: indice, frase: i }
+        const u = new SpeechSynthesisUtterance(frases[i])
+        // Sin voz en español instalada, el navegador usa su voz predeterminada con idioma español.
+        if (voz) {
+          u.voice = voz
+          u.lang = voz.lang
+        } else {
+          u.lang = 'es-ES'
+        }
+        u.rate = natural ? 1 : 0.94
+        u.pitch = 1
+        u.volume = 1
+        u.onstart = () => {
+          if (token !== tokenRef.current) return
+          inicio = true
+          window.clearTimeout(vigilanteRef.current)
+          setAudioBloqueado(false)
+          setVozHablando(true)
+        }
+        u.onend = () => {
+          if (token !== tokenRef.current) return
+          temporizadorRef.current = window.setTimeout(() => decir(i + 1), 220)
+        }
+        u.onerror = (e) => {
+          if (token !== tokenRef.current || e?.error === 'interrupted' || e?.error === 'canceled') return
+          setVozHablando(false)
+          if (e?.error === 'not-allowed') setAudioBloqueado(true)
+          else temporizadorRef.current = window.setTimeout(() => decir(i + 1), 220)
+        }
+        locucionRef.current = u
+        window.speechSynthesis.speak(u)
+      }
+      decir(desde)
     },
-    [limpiarAvanceVoz, siguiente, voces],
+    [callarVoz, siguiente, voz],
   )
 
-   
   useEffect(() => {
-    if (!soportaVoz || !vozActiva || pausado) {
-      detenerVoz()
+    if (!soportaVoz || !vozActiva || pausado || !vocesListas) {
+      callarVoz()
       return undefined
     }
-
     hablarPaso(paso)
-    return () => {
-      detenerVoz()
-    }
-   
-  }, [paso, vozActiva])
+    return () => detenerVoz()
+    // pausado se maneja en alternarPausa para poder reanudar en la misma frase
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paso, vozActiva, vocesListas, voz?.voiceURI])
 
-  // Sincroniza el botón Pausar/Reanudar con la voz.
+  // Pausar calla la voz; reanudar sigue desde la frase en que iba.
   const alternarPausa = useCallback(() => {
     const proximo = !pausado
     setPausado(proximo)
     if (!soportaVoz || !vozActiva) return
-
     if (proximo) {
-      limpiarAvanceVoz()
-      if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
-        window.speechSynthesis.pause()
-      }
-      setVozHablando(false)
+      callarVoz()
     } else {
       setAudioBloqueado(false)
-      if (window.speechSynthesis.paused && pasoHabladoRef.current === paso) {
-        window.speechSynthesis.resume()
-        setVozHablando(true)
-      } else {
-        hablarPaso(paso)
-      }
+      const { paso: pasoCola, frase } = colaRef.current
+      hablarPaso(paso, pasoCola === paso ? frase : 0)
     }
-  }, [hablarPaso, limpiarAvanceVoz, paso, pausado, vozActiva])
+  }, [callarVoz, hablarPaso, paso, pausado, vozActiva])
 
   const alternarVoz = useCallback(() => {
     if (!soportaVoz) return
@@ -221,18 +297,22 @@ export default function Intro({ onTerminar }) {
     }
     setAudioBloqueado(false)
     setVozActiva(true)
-    if (!pausado) {
-      hablarPaso(paso)
-    }
+    if (!pausado) hablarPaso(paso) // dentro del clic: el navegador permite el audio
   }, [audioBloqueado, detenerVoz, hablarPaso, paso, pausado, vozActiva])
 
-  // Respaldo de avance automático cuando la voz está apagada/bloqueada o como límite máximo de seguridad.
+  const elegirVoz = useCallback((e) => {
+    setVozId(e.target.value)
+    guardarVoz(e.target.value)
+    setAudioBloqueado(false)
+  }, [])
+
+  // Avance automático de respaldo: con voz, espera a que termine de hablar.
   useEffect(() => {
     if (pausado) return undefined
-    const esperarMs = vozActiva && !audioBloqueado ? mensaje.duracion + 6000 : mensaje.duracion
+    const esperarMs = vozUsable ? Math.max(mensaje.duracion, estimarMs(mensaje)) + 8000 : mensaje.duracion
     const reloj = window.setTimeout(siguiente, esperarMs)
     return () => window.clearTimeout(reloj)
-  }, [paso, pausado, mensaje.duracion, siguiente, vozActiva, audioBloqueado])
+  }, [paso, pausado, mensaje, siguiente, vozUsable])
 
   useEffect(() => {
     function tecla(e) {
@@ -279,7 +359,7 @@ export default function Intro({ onTerminar }) {
             <div className="order-2 flex flex-col items-center md:order-1 md:pb-4">
               <Avatar
                 tamano={210}
-                hablar={vozActiva && !audioBloqueado ? 0 : paso + 1}
+                hablar={vozUsable ? 0 : paso + 1}
                 hablandoActivo={vozHablando}
                 pausado={pausado}
               />
@@ -339,6 +419,20 @@ export default function Intro({ onTerminar }) {
                       {audioBloqueado ? 'Activar voz' : vozActiva ? 'Silenciar' : 'Activar voz'}
                     </button>
                   )}
+                  {opcionesVoz.length > 1 && vozActiva && (
+                    <select
+                      value={voz?.voiceURI ?? ''}
+                      onChange={elegirVoz}
+                      aria-label="Elegir voz"
+                      className="h-10 max-w-[12rem] rounded-xl border border-white/15 bg-[#111c28] px-2 text-sm text-slate-200 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    >
+                      {opcionesVoz.map((v) => (
+                        <option key={v.voiceURI} value={v.voiceURI}>
+                          {nombreCorto(v)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
                 <button type="button" onClick={siguiente} className="flex min-h-10 items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
                   {ultimo ? 'Comenzar' : 'Siguiente'} <ArrowRight className="h-4 w-4" />
@@ -349,6 +443,8 @@ export default function Intro({ onTerminar }) {
                   ? 'Avance automático en pausa.'
                   : audioBloqueado
                     ? 'El navegador bloqueó el audio automático. Pulsa «Activar voz» si quieres escucharlo.'
+                    : sinVozEspanol && vozActiva
+                      ? 'Tu navegador no tiene una voz en español instalada, así que uso su voz predeterminada. En Edge se escucha una voz natural en español.'
                     : 'Los mensajes avanzan automáticamente. Puedes pausarlos, silenciarlos o saltar la introducción.'}
               </p>
             </div>
