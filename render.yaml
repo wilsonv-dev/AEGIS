@@ -1,0 +1,15 @@
+# Blueprint de Render: crea el backend de AEGIS desde este repositorio.
+# En Render: New → Blueprint → elegir este repositorio.
+services:
+  - type: web
+    name: aegis-backend
+    runtime: docker
+    plan: free
+    dockerfilePath: ./aegis/backend/Dockerfile
+    dockerContext: ./aegis/backend
+    healthCheckPath: /api/reglas
+    autoDeploy: true
+    envVars:
+      # Origen del frontend publicado en GitHub Pages (sin la ruta /AEGIS/).
+      - key: AEGIS_ORIGENES
+        value: https://wilsonv-dev.github.io

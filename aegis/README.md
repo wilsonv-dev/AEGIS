@@ -160,6 +160,48 @@ Devuelve el texto (`listing`) de `señal/1`, `riesgo/1`, `debe_llamar_123/0`,
 `detener_cuestionario/0` y `explicar/2`. No se muestra en la interfaz; sirve
 para revisar las reglas.
 
+## Despliegue
+
+El frontend se publica en **GitHub Pages** y el backend (Python + SWI-Prolog)
+en **Render** con Docker. GitHub Pages solo sirve archivos estáticos, por eso
+el backend va aparte.
+
+### 1. Backend en Render
+
+1. Crear una cuenta en [render.com](https://render.com) y conectarla con GitHub.
+2. **New → Blueprint** → elegir este repositorio. Render lee `render.yaml`
+   (en la raíz) y construye `aegis/backend/Dockerfile`.
+3. Al terminar, copiar la dirección del servicio, por ejemplo
+   `https://aegis-backend.onrender.com`. Comprobar que
+   `https://…onrender.com/api/reglas` responde.
+
+La variable `AEGIS_ORIGENES` (en `render.yaml`) indica qué sitios pueden llamar
+al backend; por defecto `https://wilsonv-dev.github.io`. Si el frontend se
+publica en otro dominio, hay que agregarlo ahí (separado por comas).
+
+> En el plan gratuito el servicio se duerme tras 15 minutos sin uso; la primera
+> consulta después puede tardar cerca de un minuto.
+
+Para probar la imagen en local:
+
+```bash
+cd aegis/backend
+docker build -t aegis-backend .
+docker run --rm -p 8010:8000 aegis-backend
+```
+
+### 2. Frontend en GitHub Pages
+
+1. En GitHub: **Settings → Pages → Source: GitHub Actions**.
+2. **Settings → Secrets and variables → Actions → Variables → New repository
+   variable**: `AEGIS_API_URL` = la dirección del backend (sin `/` al final).
+3. Hacer `git push` a `main` (o ejecutar el flujo *Publicar frontend* desde la
+   pestaña **Actions**). El sitio queda en
+   `https://wilsonv-dev.github.io/AEGIS/`.
+
+El flujo está en `.github/workflows/pages.yml`: instala dependencias, construye
+con `VITE_BASE=/AEGIS/` y `VITE_API_URL` y publica `aegis/frontend/dist`.
+
 ## Notas
 
 - En cada petición el backend ejecuta `reiniciar`, hace `assertz(respuesta(Id, Valor))`
