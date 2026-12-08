@@ -35,6 +35,14 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: aegis/frontend/package-lock.json
+      - name: Revisar AEGIS_API_URL
+        env:
+          URL: ${{ vars.AEGIS_API_URL }}
+        run: |
+          if ! printf '%s' "$URL" | grep -Eq '^https?://[^][()[:space:]]+[^/]$'; then
+            echo "::error::La variable AEGIS_API_URL debe ser solo la dirección, por ejemplo https://aegis-backend.onrender.com (sin corchetes, paréntesis ni / al final). Valor actual: '$URL'"
+            exit 1
+          fi
       - run: npm ci
       - run: npm run build
         env:
